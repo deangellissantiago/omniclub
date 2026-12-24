@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Checkin.Application.Ports.Integrations;
+using UseCasesStudents = Checkin.Application.UseCases.Students;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -114,9 +115,142 @@ public class TotalPassBookingGatewayAdapter : ITotalPassBookingGateway
             _logger.LogWarning("TotalPass recusou o webhook de reservas ({Status}): {Body}", (int)response.StatusCode, Truncate(responseBody));
             throw new TotalPassException($"O TotalPass recusou o cadastro do webhook de reservas (HTTP {(int)response.StatusCode}).");
         }
+
+        // O OmniClub registra as reservas que o próprio TotalPass já confirmou (modelo padrão).
+        // Fixar a flag deixa isso explícito: com ela ligada, cada reserva esperaria um PUT
+        // /partner/slot/confirmSlot em até 5 min e seria cancelada sem ele.
+        using var config = await SendAsync(placeApiKey, HttpMethod.Put, "/partner/places/update-configs",
+            JsonContent.Create(new PlaceConfigBody(false)), ct);
+        if (!config.IsSuccessStatusCode)
+        {
+            var responseBody = await config.Content.ReadAsStringAsync(ct);
+            _logger.LogWarning("TotalPass recusou hasSlotConfirmation=false ({Status}): {Body}", (int)config.StatusCode, Truncate(responseBody));
+            throw new TotalPassException($"O TotalPass recusou a configuração de reservas da unidade (HTTP {(int)config.StatusCode}).");
+        }
+    }
+
+    public async Task UnsubscribeBookingWebhookAsync(string placeApiKey, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(placeApiKey, HttpMethod.Delete, "/partner/webhook", null, ct);
+        if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound) return;
+        await ThrowRefusedAsync(response, "a remoção do webhook de reservas", ct);
+    }
+
+    public async Task UpdateOccurrenceSlotsAsync(string placeApiKey, string occurrenceUuid, int slots, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(placeApiKey, HttpMethod.Put, $"/partner/event-occurrence/{Uri.EscapeDataString(occurrenceUuid)}/slot",
+            JsonContent.Create(new UpdateSlotsBody(slots)), ct);
+        if (response.IsSuccessStatusCode) return;
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            throw new TotalPassException("Este horário não existe mais no TotalPass.");
+        await ThrowRefusedAsync(response, "a mudança de vagas", ct);
+    }
+
+    public async Task DeleteOccurrenceAsync(string placeApiKey, string occurrenceUuid, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(placeApiKey, HttpMethod.Delete, $"/partner/event-occurrence/{Uri.EscapeDataString(occurrenceUuid)}", null, ct);
+        if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound) return;
+        await ThrowRefusedAsync(response, "a remoção do horário", ct);
+    }
+
+    public async Task<IReadOnlyList<TotalPassReservation>> ListReservationsAsync(string placeApiKey, DateOnly from, DateOnly to, CancellationToken ct = default)
+    {
+        var query = $"?slotDateFrom={from:yyyy-MM-dd}&slotDateTo={to:yyyy-MM-dd}";
+        using var response = await SendAsync(placeApiKey, HttpMethod.Get, "/partner/slot" + query, null, ct);
+        if (!response.IsSuccessStatusCode) await ThrowRefusedAsync(response, "a consulta de reservas", ct);
+        return ParseReservations(await response.Content.ReadAsStringAsync(ct));
+    }
+
+    public async Task<TotalPassReservation?> GetReservationAsync(string placeApiKey, string slotId, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(placeApiKey, HttpMethod.Get, "/partner/slot?id=" + Uri.EscapeDataString(slotId), null, ct);
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.BadRequest) return null;
+        if (!response.IsSuccessStatusCode) await ThrowRefusedAsync(response, "a consulta da reserva", ct);
+        return ParseReservations(await response.Content.ReadAsStringAsync(ct)).FirstOrDefault(r => r.SlotId == slotId);
+    }
+
+    public async Task CancelReservationAsync(string placeApiKey, string slotId, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(placeApiKey, HttpMethod.Delete, $"/partner/slot/{Uri.EscapeDataString(slotId)}", null, ct);
+        if (response.IsSuccessStatusCode) return;
+
+        var body = await response.Content.ReadAsStringAsync(ct);
+        // 400 {"title":"already_canceled"} — o objetivo já está cumprido.
+        if (response.StatusCode == HttpStatusCode.BadRequest && body.Contains("already_canceled", StringComparison.Ordinal)) return;
+        if (body.Contains("slot_not_found", StringComparison.Ordinal))
+            throw new TotalPassException("Esta reserva não existe no TotalPass.");
+        _logger.LogWarning("TotalPass recusou o cancelamento da reserva {SlotId} ({Status}): {Body}", slotId, (int)response.StatusCode, Truncate(body));
+        throw new TotalPassException($"O TotalPass recusou o cancelamento da reserva (HTTP {(int)response.StatusCode}){FormatMessage(body)}.");
     }
 
     // ---- Helpers ----------------------------------------------------------------------------
+
+    /// <summary>Resposta de GET /partner/slot: lista de
+    /// <c>{"_id","status","user":{...},"eventId","startTimeId","slotDate",...}</c>.</summary>
+    internal static IReadOnlyList<TotalPassReservation> ParseReservations(string body)
+    {
+        using var doc = JsonDocument.Parse(body);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return Array.Empty<TotalPassReservation>();
+
+        var result = new List<TotalPassReservation>();
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var id = Scalar(item, "_id") ?? Scalar(item, "id");
+            if (id is null) continue;
+
+            var user = item.TryGetProperty("user", out var u) && u.ValueKind == JsonValueKind.Object ? u : default;
+            string? U(string name) => user.ValueKind == JsonValueKind.Object ? Scalar(user, name) : null;
+
+            DateTime? slotDate = Scalar(item, "slotDate") is { } raw && DateTime.TryParse(raw, CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var parsed) ? parsed : null;
+
+            result.Add(new TotalPassReservation(
+                id, Scalar(item, "status"), Scalar(item, "eventId"), Scalar(item, "startTimeId"), slotDate,
+                new UseCasesStudents.TotalPassUserInfo(U("code"), U("name"), U("email"), U("phone"), U("document_number"), U("document_type"))));
+        }
+        return result;
+    }
+
+    private static string? Scalar(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value)
+            ? value.ValueKind switch
+            {
+                JsonValueKind.String => value.GetString(),
+                JsonValueKind.Number => value.GetRawText(),
+                _ => null,
+            }
+            : null;
+
+    private async Task ThrowRefusedAsync(HttpResponseMessage response, string what, CancellationToken ct)
+    {
+        var body = await response.Content.ReadAsStringAsync(ct);
+        _logger.LogWarning("TotalPass recusou {What} ({Status}): {Body}", what, (int)response.StatusCode, Truncate(body));
+        if ((int)response.StatusCode >= 500)
+            throw new HttpRequestException($"TotalPass respondeu HTTP {(int)response.StatusCode} em {what}.");
+        throw new TotalPassException($"O TotalPass recusou {what} (HTTP {(int)response.StatusCode}){FormatMessage(body)}.");
+    }
+
+    /// <summary>": motivo" a partir do <c>message</c> (texto ou lista) da resposta de erro.</summary>
+    private static string FormatMessage(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("message", out var m)) return "";
+            var text = m.ValueKind switch
+            {
+                JsonValueKind.String => m.GetString(),
+                JsonValueKind.Array => string.Join("; ", m.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString())),
+                _ => null,
+            };
+            return string.IsNullOrWhiteSpace(text) ? "" : ": " + Truncate(text);
+        }
+        catch (JsonException)
+        {
+            return "";
+        }
+    }
 
     /// <summary>Envia com o token da unidade; se o TotalPass responder 401 (token vencido do lado
     /// deles antes do nosso cache), autentica de novo e tenta uma vez mais.</summary>
@@ -191,6 +325,10 @@ public class TotalPassBookingGatewayAdapter : ITotalPassBookingGateway
     private record AuthResponse(string? Token);
 
     private record SubscribeBody([property: JsonPropertyName("webhook_url")] string WebhookUrl);
+
+    private record PlaceConfigBody([property: JsonPropertyName("hasSlotConfirmation")] bool HasSlotConfirmation);
+
+    private record UpdateSlotsBody([property: JsonPropertyName("slots")] int Slots);
 
     private record CreateOccurrenceBody(
         string Title, string Responsible,

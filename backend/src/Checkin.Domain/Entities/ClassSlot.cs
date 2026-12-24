@@ -30,8 +30,9 @@ public class ClassSlot
     /// <summary>Reservas TotalPass ativas — contadas a partir do webhook de reservas.</summary>
     public int TotalPassBookedCount { get; set; }
 
-    /// <summary>Id do evento no TotalPass (vem em <c>event.id</c> no webhook de reserva — é por ele
-    /// que a reserva é ligada a este horário).</summary>
+    /// <summary>Id numérico do evento no TotalPass (<c>eventId</c> da criação e do GET
+    /// /partner/slot). A reserva é ligada ao horário pelo <see cref="TotalPassOccurrenceUuid"/>
+    /// (o <c>event.id</c> do webhook); este id é o plano B.</summary>
     public string? TotalPassEventId { get; set; }
 
     /// <summary>occurrenceUuid no TotalPass. Nulo = ainda não publicado lá.</summary>

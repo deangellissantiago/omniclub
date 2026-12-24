@@ -255,6 +255,22 @@ export interface BookingListItem {
   app: IntegrationApp;
 }
 
+/** Resultado de "Sincronizar reservas TotalPass". */
+export interface TotalPassBookingSyncResult {
+  from: string;
+  to: string;
+  points: number;
+  /** Reservas que o TotalPass devolveu no período. */
+  found: number;
+  /** Registradas agora (o webhook não tinha entregado). */
+  created: number;
+  /** Canceladas lá e atualizadas aqui. */
+  canceled: number;
+  /** De aulas que não foram criadas pelo OmniClub. */
+  ignored: number;
+  errors: string[];
+}
+
 export interface BookingStatusCount {
   status: BookingStatus;
   total: number;

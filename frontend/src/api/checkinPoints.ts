@@ -26,6 +26,13 @@ export async function connectTotalPass(id: string): Promise<CheckinPoint> {
   return data;
 }
 
+/** Remove os webhooks (check-in e reservas) da unidade no TotalPass. A chave da unidade fica
+ * salva, pra reconectar depois. */
+export async function disconnectTotalPass(id: string): Promise<CheckinPoint> {
+  const { data } = await apiClient.post<CheckinPoint>(`/checkin-points/${id}/totalpass/disconnect`);
+  return data;
+}
+
 /** Busca os produtos (planos/tipos de acesso) reais deste ponto no Wellhub e vincula ao
  * cadastro, pra ficarem visíveis (GET /setup/v1/gyms/:gym_id/products por baixo). */
 export async function syncCheckinPointProducts(id: string): Promise<CheckinPoint> {

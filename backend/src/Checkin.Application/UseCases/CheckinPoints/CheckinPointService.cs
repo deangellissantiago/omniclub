@@ -84,7 +84,9 @@ public class CheckinPointService
 
         if (!request.TotalPassEnabled)
         {
-            // Desligar o TotalPass: sem chave da URL, o webhook cadastrado lá passa a receber 404.
+            // Desligar o TotalPass: tenta tirar os webhooks de lá; de qualquer forma, sem chave da
+            // URL, o que ficar cadastrado passa a receber 404.
+            if (IsTotalPassConnected(point)) await TryRemoveTotalPassWebhooksAsync(point.TotalPassPlaceApiKey!, ct);
             point.TotalPassPlaceApiKey = null;
             point.TotalPassWebhookKey = null;
             point.TotalPassConnectedAt = null;
@@ -99,7 +101,9 @@ public class CheckinPointService
         point.TotalPassWebhookKey ??= NewWebhookKey();
         if (!string.IsNullOrEmpty(placeKey) && placeKey != point.TotalPassPlaceApiKey)
         {
-            // Chave nova (ou trocada) → precisa reconectar: a conexão anterior era da chave antiga.
+            // Chave nova (ou trocada) → precisa reconectar: a conexão anterior era da chave antiga,
+            // cujos webhooks saem do TotalPass (melhor esforço).
+            if (IsTotalPassConnected(point)) await TryRemoveTotalPassWebhooksAsync(point.TotalPassPlaceApiKey!, ct);
             point.TotalPassPlaceApiKey = placeKey;
             point.TotalPassConnectedAt = null;
             point.TotalPassBookingsConnectedAt = null;
@@ -159,10 +163,79 @@ public class CheckinPointService
         return ToDto(point);
     }
 
+    /// <summary>
+    /// "Desconectar do TotalPass": remove da unidade, no TotalPass, o webhook de check-in
+    /// (DELETE /partner/webhook/delete/CHECKIN) e o de reservas (DELETE /partner/webhook), e troca
+    /// a chave secreta da URL — se algo continuar cadastrado lá, passa a receber 404. A chave da
+    /// unidade fica salva, pra reconectar depois com um clique.
+    /// </summary>
+    public async Task<CheckinPointDto> DisconnectTotalPassAsync(string id, CancellationToken ct = default)
+    {
+        var point = await _repository.GetByIdAsync(_tenantContext.TenantId, id, ct)
+            ?? throw new NotFoundException("Ponto de check-in não encontrado.");
+        if (!point.AcceptsTotalPass())
+            throw new ArgumentException("Esta unidade não tem o TotalPass ativo.");
+        if (_totalPassGateway is null || !_totalPassGateway.IsConfigured)
+            throw new ConflictException("Integração TotalPass não configurada no servidor (falta a chave de integrador do OmniClub).");
+
+        var errors = new List<string>();
+        try
+        {
+            await _totalPassGateway.DisconnectPlaceAsync(point.TotalPassPlaceApiKey!, ct);
+        }
+        catch (Exception ex) when (ex is TotalPassException or HttpRequestException or TaskCanceledException)
+        {
+            errors.Add(ex.Message);
+        }
+        if (_totalPassBookingGateway is { IsConfigured: true })
+        {
+            try
+            {
+                await _totalPassBookingGateway.UnsubscribeBookingWebhookAsync(point.TotalPassPlaceApiKey!, ct);
+            }
+            catch (Exception ex) when (ex is TotalPassException or HttpRequestException or TaskCanceledException)
+            {
+                errors.Add(ex.Message);
+            }
+        }
+
+        // Mesmo com erro lá, a URL antiga para de funcionar aqui.
+        point.TotalPassWebhookKey = NewWebhookKey();
+        point.TotalPassConnectedAt = null;
+        point.TotalPassBookingsConnectedAt = null;
+        await _repository.UpdateAsync(point, ct);
+
+        if (errors.Count > 0)
+            throw new ConflictException($"Desconectado do lado do OmniClub, mas o TotalPass não confirmou a remoção: {string.Join(" ", errors)}");
+        return ToDto(point);
+    }
+
+    private static bool IsTotalPassConnected(CheckinPoint point) =>
+        point.AcceptsTotalPass() && (point.TotalPassConnectedAt is not null || point.TotalPassBookingsConnectedAt is not null);
+
+    /// <summary>Remove os webhooks da unidade no TotalPass sem deixar falha lá impedir a operação
+    /// daqui (excluir/desligar a unidade) — a troca da chave da URL já corta o tráfego.</summary>
+    private async Task TryRemoveTotalPassWebhooksAsync(string placeApiKey, CancellationToken ct)
+    {
+        if (_totalPassGateway is { IsConfigured: true })
+        {
+            try { await _totalPassGateway.DisconnectPlaceAsync(placeApiKey, ct); }
+            catch (Exception ex) when (ex is TotalPassException or HttpRequestException or TaskCanceledException) { }
+        }
+        if (_totalPassBookingGateway is { IsConfigured: true })
+        {
+            try { await _totalPassBookingGateway.UnsubscribeBookingWebhookAsync(placeApiKey, ct); }
+            catch (Exception ex) when (ex is TotalPassException or HttpRequestException or TaskCanceledException) { }
+        }
+    }
+
     private static string NewWebhookKey() => Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
 
     public async Task DeleteAsync(string id, CancellationToken ct = default)
     {
+        var point = await _repository.GetByIdAsync(_tenantContext.TenantId, id, ct);
+        if (point is not null && IsTotalPassConnected(point)) await TryRemoveTotalPassWebhooksAsync(point.TotalPassPlaceApiKey!, ct);
+
         var deleted = await _repository.DeleteAsync(_tenantContext.TenantId, id, ct);
         if (!deleted) throw new NotFoundException("Ponto de check-in não encontrado.");
     }

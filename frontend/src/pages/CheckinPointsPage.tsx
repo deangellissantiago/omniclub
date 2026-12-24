@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
   connectTotalPass,
+  disconnectTotalPass,
   createCheckinPoint,
   deleteCheckinPoint,
   listCheckinPoints,
@@ -143,6 +144,15 @@ export function CheckinPointsPage() {
       const updated = await connectTotalPass(point.id);
       await refresh();
       setNotice(`"${updated.name}" conectada ao TotalPass${updated.totalPass?.placeName ? ` (unidade ${updated.totalPass.placeName})` : ""}. Os check-ins passam a chegar automaticamente.`);
+    });
+  }
+
+  function handleDisconnectTotalPass(point: CheckinPoint) {
+    if (!window.confirm(`Desconectar "${point.name}" do TotalPass? Os check-ins e reservas do TotalPass param de chegar até você conectar de novo.`)) return;
+    runRowAction(point.id, async () => {
+      const updated = await disconnectTotalPass(point.id);
+      await refresh();
+      setNotice(`"${updated.name}" desconectada do TotalPass.`);
     });
   }
 
@@ -330,8 +340,13 @@ export function CheckinPointsPage() {
                       )}
                       <span className="muted">{formatMoneyCents(p.totalPass.pricePerCheckinCents)} por check-in</span>
                       <button type="button" className="btn-link" disabled={busyId === p.id} onClick={() => handleConnectTotalPass(p)}>
-                        {busyId === p.id ? "Conectando..." : p.totalPass.connectedAt ? "Reconectar" : "Conectar ao TotalPass"}
+                        {busyId === p.id ? "Aguarde..." : p.totalPass.connectedAt ? "Reconectar" : "Conectar ao TotalPass"}
                       </button>
+                      {(p.totalPass.connectedAt || p.totalPass.bookingsConnectedAt) && (
+                        <button type="button" className="btn-link danger" disabled={busyId === p.id} onClick={() => handleDisconnectTotalPass(p)}>
+                          Desconectar
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <span className="muted">—</span>

@@ -12,10 +12,11 @@ namespace Checkin.Infrastructure.TotalPass;
 /// <summary>
 /// Adapter HTTP do TotalPass ("Webhook - Checkin", dev.totalpass.com). Autenticação, cadastro do
 /// webhook e o formato da resposta do /partner/auth foram confirmados ao vivo em 2026-11-11 com a
-/// unidade de teste do portal. A confirmação do check-in segue a documentação (POST na URL do
-/// campo <c>endpoint</c> do evento; 200 = confirmado, 422 = expirado/indisponível, 404 = não
-/// encontrado) — o header de autenticação dela não é documentado, então mandamos o mesmo Bearer
-/// da unidade (inofensivo se não for exigido).
+/// unidade de teste do portal. A confirmação do check-in segue a documentação ("Validate Checkin",
+/// revisada em 2026-12-15: POST sem corpo na URL do campo <c>endpoint</c> do evento, servidor
+/// padrão <c>https://totalpass.com/api/v1</c>; 200 com corpo vazio = confirmado, 422 =
+/// expirado/indisponível, 404 = não encontrado) — a doc não pede autenticação nela, mas mandamos o
+/// mesmo Bearer da unidade (inofensivo se não for exigido).
 /// </summary>
 public class TotalPassGatewayAdapter : ITotalPassGateway
 {
@@ -93,10 +94,10 @@ public class TotalPassGatewayAdapter : ITotalPassGateway
         using var response = await _httpClient.SendAsync(request, ct);
         var body = await response.Content.ReadAsStringAsync(ct);
 
-        // Só a resposta documentada aprova: 200 com corpo "1". Em 2026-11-11, um POST num host
-        // admin.totalpass.com devolveu 303 → tela de login (AWS SSO); seguindo o redirect isso
-        // virava um 200 de HTML. Daí as duas travas: sem auto-redirect (ver
-        // ServiceCollectionExtensions) e checagem do corpo.
+        // Só a resposta documentada aprova: 200 sem corpo (doc de 2026-12-15; versões antigas da
+        // doc mostravam o corpo "1"). Em 2026-11-11, um POST num host admin.totalpass.com devolveu
+        // 303 → tela de login (AWS SSO); seguindo o redirect isso virava um 200 de HTML. Daí as
+        // duas travas: sem auto-redirect (ver ServiceCollectionExtensions) e checagem do corpo.
         if ((int)response.StatusCode is >= 300 and < 400)
         {
             _logger.LogWarning("TotalPass redirecionou a confirmação ({Status}) para {Location}", (int)response.StatusCode, response.Headers.Location);
@@ -107,7 +108,8 @@ public class TotalPassGatewayAdapter : ITotalPassGateway
         {
             case HttpStatusCode.OK:
             case HttpStatusCode.Created:
-                if (IsConfirmationBody(body)) return TotalPassConfirmation.Ok;
+            case HttpStatusCode.NoContent:
+                if (IsConfirmationBody(body, response.Content.Headers.ContentType?.MediaType)) return TotalPassConfirmation.Ok;
                 _logger.LogWarning("Resposta inesperada do TotalPass na confirmação (HTTP {Status}): {Body}", (int)response.StatusCode, Truncate(body));
                 return TotalPassConfirmation.Rejected("Resposta inesperada do TotalPass na confirmação — check-in não aprovado.");
 
@@ -126,6 +128,24 @@ public class TotalPassGatewayAdapter : ITotalPassGateway
             default:
                 throw new HttpRequestException($"TotalPass respondeu HTTP {(int)response.StatusCode} na confirmação: {Truncate(body)}");
         }
+    }
+
+    public async Task DisconnectPlaceAsync(string placeApiKey, CancellationToken ct = default)
+    {
+        EnsureConfigured();
+        var token = _tokens.Get(placeApiKey) ?? (await AuthenticateAsync(placeApiKey, ct)).Token;
+
+        // DELETE /partner/webhook/delete/{webhookType}: 200 com corpo true. 404 = já não havia
+        // webhook — o objetivo (nada apontando pra cá) já está cumprido.
+        using var request = new HttpRequestMessage(HttpMethod.Delete, Url($"/partner/webhook/delete/{CheckinWebhookType}"));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var response = await _httpClient.SendAsync(request, ct);
+        if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound) return;
+
+        if (response.StatusCode == HttpStatusCode.Unauthorized) _tokens.Invalidate(placeApiKey);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        _logger.LogWarning("TotalPass recusou a remoção do webhook de check-in ({Status}): {Body}", (int)response.StatusCode, Truncate(body));
+        throw new TotalPassException($"O TotalPass recusou a remoção do webhook de check-in (HTTP {(int)response.StatusCode}). Tente de novo em instantes.");
     }
 
     // ---- Helpers ----------------------------------------------------------------------------
@@ -197,12 +217,13 @@ public class TotalPassGatewayAdapter : ITotalPassGateway
         return uri;
     }
 
-    /// <summary>Corpo documentado de sucesso: <c>1</c> (às vezes como string JSON <c>"1"</c>);
-    /// aceita também <c>true</c>.</summary>
-    private static bool IsConfirmationBody(string body)
+    /// <summary>Corpo de sucesso: vazio (doc atual), ou <c>1</c>/<c>true</c> (doc antiga, às vezes
+    /// como string JSON). Página HTML nunca é sucesso — é a tela de login de um painel interno.</summary>
+    private static bool IsConfirmationBody(string body, string? mediaType)
     {
+        if (mediaType is not null && mediaType.Contains("html", StringComparison.OrdinalIgnoreCase)) return false;
         var value = body.Trim().Trim('"').Trim();
-        return value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase);
+        return value.Length == 0 || value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? ReadValidationMessage(string body)
@@ -210,8 +231,14 @@ public class TotalPassGatewayAdapter : ITotalPassGateway
         try
         {
             using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0
-                && errors[0].TryGetProperty("source", out var source))
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("errors", out var errors) || errors.ValueKind != JsonValueKind.Array || errors.GetArrayLength() == 0)
+                return null;
+
+            var first = errors[0];
+            // Doc atual: {"errors":["mensagem"]}. Formato visto no staging: {"errors":[{"source":{"message"}}]}.
+            if (first.ValueKind == JsonValueKind.String) return first.GetString();
+            if (first.ValueKind == JsonValueKind.Object && first.TryGetProperty("source", out var source))
             {
                 return source.TryGetProperty("message", out var msg) ? msg.GetString()
                     : source.TryGetProperty("label", out var label) ? label.GetString() : null;

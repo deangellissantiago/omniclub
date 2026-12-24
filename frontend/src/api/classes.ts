@@ -29,6 +29,18 @@ export async function createSlot(classId: string, payload: CreateSlotRequest): P
   return data;
 }
 
+/** Muda as vagas TotalPass de um horário futuro (o TotalPass não deixa ficar abaixo das reservas). */
+export async function updateTotalPassCapacity(classId: string, slotId: string, capacity: number): Promise<ClassSlot> {
+  const { data } = await apiClient.put<ClassSlot>(`/classes/${classId}/slots/${slotId}/totalpass`, { capacity });
+  return data;
+}
+
+/** Tira o horário do TotalPass — o TotalPass cancela as reservas dele. O horário continua aqui e no Wellhub. */
+export async function removeSlotFromTotalPass(classId: string, slotId: string): Promise<ClassSlot> {
+  const { data } = await apiClient.delete<ClassSlot>(`/classes/${classId}/slots/${slotId}/totalpass`);
+  return data;
+}
+
 /** Planos TotalPass da unidade — um deles é obrigatório para publicar a aula no TotalPass. */
 export async function listTotalPassPlans(checkinPointId: string): Promise<TotalPassPlan[]> {
   const { data } = await apiClient.get<TotalPassPlan[]>(`/classes/totalpass-plans/${checkinPointId}`);

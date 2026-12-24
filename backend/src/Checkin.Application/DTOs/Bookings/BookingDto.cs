@@ -43,3 +43,15 @@ public record TotalPassPlanDto(long Id, string Name, string? Code);
 /// <summary>Produto (plano/tipo de acesso) configurado para uma unidade no Wellhub — ver
 /// IWellhubBookingGateway.ListProductsAsync (GET /setup/v1/gyms/:gym_id/products).</summary>
 public record WellhubProductDto(long ProductId, string Name, bool Virtual);
+
+/// <summary>Resultado de "Sincronizar reservas TotalPass" (BookingService.SyncTotalPassBookingsAsync).</summary>
+/// <param name="Found">Reservas devolvidas pelo TotalPass no período, somando as unidades.</param>
+/// <param name="Created">Reservas que não tinham chegado pelo webhook e foram registradas agora.</param>
+/// <param name="Canceled">Reservas que estavam confirmadas aqui e foram canceladas lá.</param>
+/// <param name="Ignored">Reservas de aulas que não foram criadas pelo OmniClub.</param>
+/// <param name="Errors">Unidades que o TotalPass não respondeu, com o motivo.</param>
+public record TotalPassBookingSyncResultDto(
+    DateOnly From, DateOnly To, int Points, int Found, int Created, int Canceled, int Ignored, IReadOnlyList<string> Errors);
+
+/// <summary>Novo total de vagas TotalPass de um horário.</summary>
+public record UpdateTotalPassCapacityRequest(int Capacity);

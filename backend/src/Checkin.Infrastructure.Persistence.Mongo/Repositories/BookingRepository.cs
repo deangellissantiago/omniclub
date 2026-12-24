@@ -26,6 +26,12 @@ public class BookingRepository : IBookingRepository
     public async Task<Booking?> FindByExternalBookingIdAsync(string tenantId, string externalBookingId, CancellationToken ct = default) =>
         await _context.Bookings.Find(b => b.TenantId == tenantId && b.ExternalBookingId == externalBookingId).FirstOrDefaultAsync(ct);
 
+    public async Task<Booking?> GetByIdAsync(string tenantId, string id, CancellationToken ct = default) =>
+        await _context.Bookings.Find(b => b.TenantId == tenantId && b.Id == id).FirstOrDefaultAsync(ct);
+
+    public async Task<IReadOnlyList<Booking>> ListBySlotAsync(string tenantId, string slotId, CancellationToken ct = default) =>
+        await _context.Bookings.Find(b => b.TenantId == tenantId && b.SlotId == slotId).ToListAsync(ct);
+
     public async Task<IReadOnlyList<Booking>> ListAsync(string tenantId, DateTime? start, DateTime? end, CancellationToken ct = default)
     {
         var builder = Builders<Booking>.Filter;

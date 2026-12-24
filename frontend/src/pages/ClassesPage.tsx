@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { createClass, createSlot, listClasses, listSlots, listTotalPassPlans, syncClass } from "../api/classes";
+import { createClass, createSlot, listClasses, listSlots, listTotalPassPlans, removeSlotFromTotalPass, syncClass, updateTotalPassCapacity } from "../api/classes";
 import { listCheckinPoints, syncCheckinPointProducts } from "../api/checkinPoints";
 import type { CheckinPoint, ClassSlot, TotalPassPlan, WellhubClass } from "../api/types";
 import { extractErrorMessage } from "../api/client";
@@ -46,7 +46,7 @@ function localDateTime(date: string, time: string): Date {
 /** Algo deste horário ainda não chegou a um dos apps em que a aula é publicada. */
 function isPending(c: WellhubClass, s: ClassSlot): boolean {
   if (new Date(s.startsAt) <= new Date()) return false;
-  return (c.publishWellhub && !s.externalId) || (c.publishTotalPass && !s.totalPassOccurrenceUuid);
+  return (c.publishWellhub && !s.externalId) || (c.publishTotalPass && s.totalPassCapacity > 0 && !s.totalPassOccurrenceUuid);
 }
 
 export function ClassesPage() {
@@ -161,6 +161,35 @@ export function ClassesPage() {
       await refreshClasses();
       if (classId === selectedClassId) setSlots(await listSlots(classId));
       setNotice("Sincronização com os apps concluída.");
+    });
+  }
+
+  function replaceSlot(updated: ClassSlot) {
+    setSlots((list) => list.map((s) => (s.id === updated.id ? updated : s)));
+  }
+
+  function handleTotalPassCapacity(classId: string, slot: ClassSlot) {
+    const answer = window.prompt(
+      `Vagas TotalPass deste horário (mínimo ${Math.max(1, slot.totalPassBookedCount)}, já reservadas: ${slot.totalPassBookedCount}):`,
+      String(slot.totalPassCapacity || 1));
+    if (answer === null) return;
+    const capacity = Number(answer);
+    if (!Number.isInteger(capacity) || capacity < 1) {
+      setError("Informe um número inteiro de vagas, a partir de 1.");
+      return;
+    }
+    run(async () => {
+      replaceSlot(await updateTotalPassCapacity(classId, slot.id, capacity));
+      setNotice(slot.totalPassOccurrenceUuid ? "Vagas atualizadas no TotalPass." : "Vagas salvas — clique em Sincronizar para publicar no TotalPass.");
+    });
+  }
+
+  function handleRemoveFromTotalPass(classId: string, slot: ClassSlot) {
+    const warning = slot.totalPassBookedCount > 0 ? ` As ${slot.totalPassBookedCount} reserva(s) TotalPass deste horário serão canceladas.` : "";
+    if (!window.confirm(`Tirar este horário do TotalPass?${warning} Ele continua na agenda${selectedClass?.publishWellhub ? " e no Wellhub" : ""}.`)) return;
+    run(async () => {
+      replaceSlot(await removeSlotFromTotalPass(classId, slot.id));
+      setNotice("Horário retirado do TotalPass.");
     });
   }
 
@@ -460,8 +489,26 @@ export function ClassesPage() {
                     {selectedClass.publishTotalPass && (
                       <td>
                         <span className="app-badges">
-                          <span>{s.totalPassBookedCount} / {s.totalPassCapacity}</span>
-                          <SyncBadge synced={!!s.totalPassOccurrenceUuid} />
+                          {s.totalPassCapacity > 0 || s.totalPassOccurrenceUuid ? (
+                            <>
+                              <span>{s.totalPassBookedCount} / {s.totalPassCapacity}</span>
+                              <SyncBadge synced={!!s.totalPassOccurrenceUuid} />
+                            </>
+                          ) : (
+                            <span className="muted">Fora do TotalPass</span>
+                          )}
+                          {new Date(s.startsAt) > new Date() && (
+                            <>
+                              <button type="button" className="btn-link" disabled={busy} onClick={() => handleTotalPassCapacity(selectedClass.id, s)}>
+                                Vagas
+                              </button>
+                              {(s.totalPassOccurrenceUuid || s.totalPassCapacity > 0) && (
+                                <button type="button" className="btn-link danger" disabled={busy} onClick={() => handleRemoveFromTotalPass(selectedClass.id, s)}>
+                                  Tirar
+                                </button>
+                              )}
+                            </>
+                          )}
                         </span>
                       </td>
                     )}

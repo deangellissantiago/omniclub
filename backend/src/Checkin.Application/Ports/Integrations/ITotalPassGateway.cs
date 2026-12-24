@@ -23,6 +23,11 @@ public interface ITotalPassGateway
     /// (expirado, indisponível, não encontrado) volta como <see cref="TotalPassConfirmation"/>;
     /// falha de rede/5xx lança exceção, pra o evento ser reprocessado.</summary>
     Task<TotalPassConfirmation> ConfirmCheckinAsync(string placeApiKey, string confirmationUrl, CancellationToken ct = default);
+
+    /// <summary>Remove o webhook de check-in da unidade (<c>DELETE /partner/webhook/delete/CHECKIN</c>)
+    /// — "Desconectar". Webhook que já não existia não é erro. Lança <see cref="TotalPassException"/>
+    /// se o TotalPass recusar.</summary>
+    Task DisconnectPlaceAsync(string placeApiKey, CancellationToken ct = default);
 }
 
 /// <param name="PlaceId">Id numérico da unidade no TotalPass (vem dentro dos planos da resposta

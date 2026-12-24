@@ -52,6 +52,18 @@ public class ClassesController : ControllerBase
     /// <param name="TotalPassCapacity">Vagas TotalPass.</param>
     public record CreateSlotBody(DateTime StartsAt, DateTime EndsAt, int Capacity, int TotalPassCapacity = 0);
 
+    /// <summary>Muda as vagas TotalPass de um horário futuro (ver
+    /// BookingService.UpdateTotalPassCapacityAsync).</summary>
+    [HttpPut("{classId}/slots/{slotId}/totalpass")]
+    public async Task<ActionResult<ClassSlotDto>> UpdateTotalPassCapacity(string classId, string slotId, UpdateTotalPassCapacityRequest body, CancellationToken ct) =>
+        Ok(await _bookingService.UpdateTotalPassCapacityAsync(classId, slotId, body.Capacity, ct));
+
+    /// <summary>Tira o horário do TotalPass, cancelando as reservas de lá (ver
+    /// BookingService.RemoveSlotFromTotalPassAsync).</summary>
+    [HttpDelete("{classId}/slots/{slotId}/totalpass")]
+    public async Task<ActionResult<ClassSlotDto>> RemoveFromTotalPass(string classId, string slotId, CancellationToken ct) =>
+        Ok(await _bookingService.RemoveSlotFromTotalPassAsync(classId, slotId, ct));
+
     /// <summary>Planos TotalPass da unidade — um deles é obrigatório pra publicar aula no TotalPass.</summary>
     [HttpGet("totalpass-plans/{checkinPointId}")]
     public async Task<ActionResult<IReadOnlyList<TotalPassPlanDto>>> ListTotalPassPlans(string checkinPointId, CancellationToken ct) =>

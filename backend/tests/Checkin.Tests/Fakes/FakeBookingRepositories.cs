@@ -36,6 +36,9 @@ public class FakeClassSlotRepository : IClassSlotRepository
     public Task<ClassSlot?> GetByTotalPassEventIdAsync(string tenantId, string totalPassEventId, CancellationToken ct = default) =>
         Task.FromResult(Slots.FirstOrDefault(s => s.TenantId == tenantId && s.TotalPassEventId == totalPassEventId));
 
+    public Task<ClassSlot?> GetByTotalPassOccurrenceUuidAsync(string tenantId, string occurrenceUuid, CancellationToken ct = default) =>
+        Task.FromResult(Slots.FirstOrDefault(s => s.TenantId == tenantId && s.TotalPassOccurrenceUuid == occurrenceUuid));
+
     public Task<IReadOnlyList<ClassSlot>> ListByClassAsync(string tenantId, string classId, CancellationToken ct = default) =>
         Task.FromResult((IReadOnlyList<ClassSlot>)Slots.Where(s => s.TenantId == tenantId && s.ClassId == classId).ToList());
 
@@ -68,6 +71,12 @@ public class FakeBookingRepository : IBookingRepository
 
     public Task<Booking?> FindByExternalBookingIdAsync(string tenantId, string externalBookingId, CancellationToken ct = default) =>
         Task.FromResult(Bookings.FirstOrDefault(b => b.TenantId == tenantId && b.ExternalBookingId == externalBookingId));
+
+    public Task<Booking?> GetByIdAsync(string tenantId, string id, CancellationToken ct = default) =>
+        Task.FromResult(Bookings.FirstOrDefault(b => b.TenantId == tenantId && b.Id == id));
+
+    public Task<IReadOnlyList<Booking>> ListBySlotAsync(string tenantId, string slotId, CancellationToken ct = default) =>
+        Task.FromResult((IReadOnlyList<Booking>)Bookings.Where(b => b.TenantId == tenantId && b.SlotId == slotId).ToList());
 
     public Task<IReadOnlyList<Booking>> ListAsync(string tenantId, DateTime? start, DateTime? end, CancellationToken ct = default)
     {

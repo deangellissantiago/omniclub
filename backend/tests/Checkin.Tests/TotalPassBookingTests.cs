@@ -117,9 +117,78 @@ public class TotalPassBookingTests
 
         await Adapter(handler).SubscribeBookingWebhookAsync(PlaceKey, "/api/integrations/totalpass/bookings/abc");
 
-        var call = handler.Calls.Last();
+        var call = handler.Calls.Single(c => c.Url.EndsWith("/partner/webhook/subscribe"));
         Assert.Equal("https://booking-api.totalpass.com/partner/webhook/subscribe", call.Url);
         Assert.Equal("""{"webhook_url":"https://omniclub.run/api/integrations/totalpass/bookings/abc"}""", call.Body);
+
+        // O OmniClub não confirma reserva a reserva: fixa hasSlotConfirmation=false na unidade.
+        var config = handler.Calls.Last();
+        Assert.Equal(HttpMethod.Put, config.Method);
+        Assert.Equal("https://booking-api.totalpass.com/partner/places/update-configs", config.Url);
+        Assert.Equal("""{"hasSlotConfirmation":false}""", config.Body);
+    }
+
+    // Exemplo de GET /partner/slot da documentação (encurtado).
+    private const string SlotsResponse = """
+        [{"_id":"657a1c812244207e106c7b2c","userId":907412,"status":"active",
+          "user":{"id":"663b","name":"Jose da Silva","email":"email@email.com","phone":"(00) 00000-0000","document_number":"62422254098","document_type":"cpf","code":"AA1122AA"},
+          "eventId":5,"startTimeId":"e60b9193-44fd-4c9a-9eb7-9e79ad494a0f","startTime":"18:00","endTime":"18:45","slotDate":"2023-12-14T21:00:00.000Z","seat":null}]
+        """;
+
+    [Fact]
+    public async Task ListReservations_queries_the_date_window_and_reads_occurrence_and_user()
+    {
+        var handler = new ScriptedHandler { Respond = r => AuthOr(r, () => Json(HttpStatusCode.OK, SlotsResponse)) };
+
+        var list = await Adapter(handler).ListReservationsAsync(PlaceKey, new DateOnly(2023, 12, 7), new DateOnly(2024, 1, 4));
+
+        Assert.Equal("https://booking-api.totalpass.com/partner/slot?slotDateFrom=2023-12-07&slotDateTo=2024-01-04", handler.Calls.Last().Url);
+        var r = Assert.Single(list);
+        Assert.Equal("657a1c812244207e106c7b2c", r.SlotId);
+        Assert.Equal("active", r.Status);
+        Assert.Equal("5", r.EventId);
+        Assert.Equal("e60b9193-44fd-4c9a-9eb7-9e79ad494a0f", r.OccurrenceUuid);
+        Assert.Equal(new DateTime(2023, 12, 14, 21, 0, 0, DateTimeKind.Utc), r.SlotDate);
+        Assert.Equal("AA1122AA", r.User.Code);
+        Assert.Equal("62422254098", r.User.DocumentNumber);
+    }
+
+    [Fact]
+    public async Task UpdateOccurrenceSlots_puts_new_total_and_surfaces_totalpass_refusal()
+    {
+        var handler = new ScriptedHandler
+        {
+            Respond = r => AuthOr(r, () => Json(HttpStatusCode.UnprocessableEntity,
+                """{"message":"The number of total slots cannot be reduced below the number of reserved slots"}""")),
+        };
+
+        var ex = await Assert.ThrowsAsync<TotalPassException>(() => Adapter(handler).UpdateOccurrenceSlotsAsync(PlaceKey, "occ-1", 2));
+
+        Assert.Contains("cannot be reduced below", ex.Message);
+        var call = handler.Calls.Last();
+        Assert.Equal(HttpMethod.Put, call.Method);
+        Assert.Equal("https://booking-api.totalpass.com/partner/event-occurrence/occ-1/slot", call.Url);
+        Assert.Equal("""{"slots":2}""", call.Body);
+    }
+
+    [Fact]
+    public async Task Delete_calls_are_idempotent_when_totalpass_has_nothing_left()
+    {
+        var handler = new ScriptedHandler
+        {
+            Respond = r => AuthOr(r, () => r.RequestUri!.AbsolutePath.StartsWith("/partner/slot/")
+                ? Json(HttpStatusCode.BadRequest, """{"title":"already_canceled","message":"Already canceled"}""")
+                : Json(HttpStatusCode.NotFound, """{"message":"Event not found"}""")),
+        };
+        var adapter = Adapter(handler);
+
+        await adapter.DeleteOccurrenceAsync(PlaceKey, "occ-1");
+        await adapter.CancelReservationAsync(PlaceKey, "657a1c812244207e106c7b2c");
+        await adapter.UnsubscribeBookingWebhookAsync(PlaceKey);
+
+        Assert.Contains(handler.Calls, c => c.Method == HttpMethod.Delete && c.Url.EndsWith("/partner/event-occurrence/occ-1"));
+        Assert.Contains(handler.Calls, c => c.Method == HttpMethod.Delete && c.Url.EndsWith("/partner/slot/657a1c812244207e106c7b2c"));
+        Assert.Contains(handler.Calls, c => c.Method == HttpMethod.Delete && c.Url == "https://booking-api.totalpass.com/partner/webhook");
     }
 
     // ---- BookingService --------------------------------------------------------------------
@@ -225,13 +294,21 @@ public class TotalPassBookingTests
 
     private ClassSlot SeedPublishedSlot()
     {
-        var slot = new ClassSlot { TenantId = TenantId, ClassId = "c1", StartsAt = DateTime.UtcNow.AddDays(1), TotalPassCapacity = 4, TotalPassEventId = "555" };
+        _classes.Classes.Add(new WellhubClass { Id = "c1", TenantId = TenantId, CheckinPointId = _point.Id, Name = "Tênis", PublishTotalPass = true, TotalPassPlanId = 78422 });
+        var slot = new ClassSlot
+        {
+            TenantId = TenantId, ClassId = "c1", StartsAt = DateTime.UtcNow.AddDays(1), EndsAt = DateTime.UtcNow.AddDays(1).AddHours(1),
+            TotalPassCapacity = 4, TotalPassEventId = "555", TotalPassOccurrenceUuid = OccurrenceUuid
+        };
         _slots.Slots.Add(slot);
         return slot;
     }
 
+    private const string OccurrenceUuid = "231fd985-d3a3-40b3-99a8-c363fc26aaaa";
+
+    /// <summary>Webhook como na doc "Subscribe": <c>event.id</c> é o eventOccurrenceUuid.</summary>
     private static TotalPassBookingData Booking(string status = "active") =>
-        new("555", "slot-tp-1", status, new TotalPassUserInfo("EQ2B3FBK", "Cleveland Wolf", "c@mail.com", "6399907-8947", "66844563680", "cpf"));
+        new(OccurrenceUuid, "slot-tp-1", status, new TotalPassUserInfo("EQ2B3FBK", "Cleveland Wolf", "c@mail.com", "6399907-8947", "66844563680", "cpf"));
 
     [Fact]
     public async Task New_totalpass_booking_is_recorded_as_confirmed_and_counts_a_spot()
@@ -268,6 +345,130 @@ public class TotalPassBookingTests
     {
         Assert.Null(await Service().HandleTotalPassBookingAsync(WebhookKey, Booking() with { EventId = "999" }, "{}"));
         Assert.Empty(_bookings.Bookings);
+    }
+
+    [Fact]
+    public async Task Booking_whose_event_id_does_not_match_is_resolved_through_the_slot_api()
+    {
+        var slot = SeedPublishedSlot();
+        _totalPass.Setup(g => g.GetReservationAsync(PlaceKey, "slot-tp-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TotalPassReservation("slot-tp-1", "active", "555", OccurrenceUuid, null, Booking().User));
+
+        var dto = await Service().HandleTotalPassBookingAsync(WebhookKey, Booking() with { EventId = "outro-id" }, "{}");
+
+        Assert.Equal(BookingStatus.Confirmed, dto!.Status);
+        Assert.Equal(1, slot.TotalPassBookedCount);
+    }
+
+    // ---- Conciliação, cancelamento e vagas ---------------------------------------------------
+
+    private static TotalPassReservation Reservation(string id, string status, string? occurrence = OccurrenceUuid) =>
+        new(id, status, "555", occurrence, null, new TotalPassUserInfo("C" + id, "Aluno " + id, null, null, null, null));
+
+    [Fact]
+    public async Task Sync_records_missing_bookings_cancels_canceled_ones_and_ignores_foreign_classes()
+    {
+        var slot = SeedPublishedSlot();
+        var service = Service();
+        await service.HandleTotalPassBookingAsync(WebhookKey, Booking(), "{}"); // slot-tp-1 já veio pelo webhook
+        DateOnly? from = null, to = null;
+        _totalPass.Setup(g => g.ListReservationsAsync(PlaceKey, It.IsAny<DateOnly>(), It.IsAny<DateOnly>(), It.IsAny<CancellationToken>()))
+            .Callback<string, DateOnly, DateOnly, CancellationToken>((_, f, t, _) => { from = f; to = t; })
+            .ReturnsAsync(new[]
+            {
+                Reservation("slot-tp-1", "canceled"),       // cancelada lá depois do webhook
+                Reservation("slot-tp-2", "active"),         // webhook perdido
+                Reservation("slot-tp-3", "active", "x-y"),  // aula de fora do OmniClub
+            });
+
+        var result = await service.SyncTotalPassBookingsAsync();
+
+        Assert.Equal((3, 1, 1, 1), (result.Found, result.Created, result.Canceled, result.Ignored));
+        Assert.Empty(result.Errors);
+        Assert.True(to!.Value.DayNumber - from!.Value.DayNumber <= 30); // limite do GET /partner/slot
+        Assert.Equal(BookingStatus.Canceled, _bookings.Bookings.Single(b => b.ExternalBookingId == "totalpass:slot-tp-1").Status);
+        Assert.Equal(BookingStatus.Confirmed, _bookings.Bookings.Single(b => b.ExternalBookingId == "totalpass:slot-tp-2").Status);
+        Assert.Equal(1, slot.TotalPassBookedCount);
+    }
+
+    [Fact]
+    public async Task Sync_reports_a_point_that_totalpass_refused_without_failing_the_rest()
+    {
+        _totalPass.Setup(g => g.ListReservationsAsync(PlaceKey, It.IsAny<DateOnly>(), It.IsAny<DateOnly>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new TotalPassException("O TotalPass recusou a consulta de reservas (HTTP 401)."));
+
+        var result = await Service().SyncTotalPassBookingsAsync();
+
+        Assert.Contains("Dynamis Vila da Serra", Assert.Single(result.Errors));
+    }
+
+    [Fact]
+    public async Task Cancel_totalpass_booking_cancels_there_and_frees_the_spot_here()
+    {
+        var slot = SeedPublishedSlot();
+        var service = Service();
+        var dto = await service.HandleTotalPassBookingAsync(WebhookKey, Booking(), "{}");
+
+        var canceled = await service.CancelTotalPassBookingAsync(dto!.Id);
+
+        _totalPass.Verify(g => g.CancelReservationAsync(PlaceKey, "slot-tp-1", It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(BookingStatus.Canceled, canceled.Status);
+        Assert.Equal(0, slot.TotalPassBookedCount);
+
+        await service.CancelTotalPassBookingAsync(dto.Id); // de novo: nada a fazer
+        _totalPass.Verify(g => g.CancelReservationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Capacity_cannot_go_below_active_bookings_and_is_sent_to_totalpass()
+    {
+        var slot = SeedPublishedSlot();
+        slot.TotalPassBookedCount = 3;
+        var service = Service();
+
+        await Assert.ThrowsAsync<ArgumentException>(() => service.UpdateTotalPassCapacityAsync("c1", slot.Id, 2));
+
+        var dto = await service.UpdateTotalPassCapacityAsync("c1", slot.Id, 10);
+        Assert.Equal(10, dto.TotalPassCapacity);
+        _totalPass.Verify(g => g.UpdateOccurrenceSlotsAsync(PlaceKey, OccurrenceUuid, 10, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Removing_slot_from_totalpass_deletes_occurrence_and_cancels_its_bookings()
+    {
+        var slot = SeedPublishedSlot();
+        var service = Service();
+        await service.HandleTotalPassBookingAsync(WebhookKey, Booking(), "{}");
+
+        var dto = await service.RemoveSlotFromTotalPassAsync("c1", slot.Id);
+
+        _totalPass.Verify(g => g.DeleteOccurrenceAsync(PlaceKey, OccurrenceUuid, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Null(dto.TotalPassOccurrenceUuid);
+        Assert.Equal(0, dto.TotalPassCapacity);
+        Assert.Equal(BookingStatus.Canceled, _bookings.Bookings.Single().Status);
+
+        // Sem vagas TotalPass, o "Sincronizar" não publica de novo.
+        await service.SyncClassAsync("c1");
+        _totalPass.Verify(g => g.CreateOccurrenceAsync(It.IsAny<string>(), It.IsAny<TotalPassOccurrenceRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Disconnect_removes_both_webhooks_and_rotates_the_url_key()
+    {
+        var checkin = new Mock<ITotalPassGateway>();
+        checkin.SetupGet(g => g.IsConfigured).Returns(true);
+        _point.TotalPassConnectedAt = DateTime.UtcNow;
+        _point.TotalPassBookingsConnectedAt = DateTime.UtcNow;
+        var service = new CheckinPointService(_points, Mock.Of<IWellhubBookingGateway>(), new FakeCurrentTenantContext { TenantId = TenantId }, checkin.Object, _totalPass.Object);
+
+        var dto = await service.DisconnectTotalPassAsync(_point.Id);
+
+        checkin.Verify(g => g.DisconnectPlaceAsync(PlaceKey, It.IsAny<CancellationToken>()), Times.Once);
+        _totalPass.Verify(g => g.UnsubscribeBookingWebhookAsync(PlaceKey, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.NotEqual(WebhookKey, _point.TotalPassWebhookKey);
+        Assert.Null(_point.TotalPassConnectedAt);
+        Assert.Null(dto.TotalPass!.BookingsConnectedAt);
+        Assert.Equal(PlaceKey, _point.TotalPassPlaceApiKey); // chave fica, pra reconectar
     }
 
     // ---- Conectar também assina o webhook de reservas ---------------------------------------

@@ -1,3 +1,5 @@
+using Checkin.Application.UseCases.Students;
+
 namespace Checkin.Application.Ports.Integrations;
 
 /// <summary>
@@ -18,9 +20,43 @@ public interface ITotalPassBookingGateway
     Task<TotalPassOccurrence?> CreateOccurrenceAsync(string placeApiKey, TotalPassOccurrenceRequest request, CancellationToken ct = default);
 
     /// <summary>POST /partner/webhook/subscribe — URL (no endereço público do OmniClub) que recebe
-    /// as reservas da unidade. Lança <see cref="TotalPassException"/> se falhar.</summary>
+    /// as reservas da unidade — e PUT /partner/places/update-configs com
+    /// <c>hasSlotConfirmation=false</c>: o OmniClub não confirma reserva a reserva (o TotalPass
+    /// controla a lotação), e com a flag ligada as reservas expirariam sem confirmação em 5 min.
+    /// Lança <see cref="TotalPassException"/> se falhar.</summary>
     Task SubscribeBookingWebhookAsync(string placeApiKey, string webhookPath, CancellationToken ct = default);
+
+    /// <summary>DELETE /partner/webhook — para de receber reservas da unidade ("Desconectar").</summary>
+    Task UnsubscribeBookingWebhookAsync(string placeApiKey, CancellationToken ct = default);
+
+    /// <summary>PUT /partner/event-occurrence/{uuid}/slot — muda o total de vagas TotalPass de um
+    /// horário já publicado. O TotalPass recusa (422) baixar abaixo das reservas ativas; a recusa vem
+    /// como <see cref="TotalPassException"/> com o motivo.</summary>
+    Task UpdateOccurrenceSlotsAsync(string placeApiKey, string occurrenceUuid, int slots, CancellationToken ct = default);
+
+    /// <summary>DELETE /partner/event-occurrence/{uuid} — tira o horário do TotalPass; o TotalPass
+    /// cancela as reservas dele. Ocorrência que já não existe lá não é erro.</summary>
+    Task DeleteOccurrenceAsync(string placeApiKey, string occurrenceUuid, CancellationToken ct = default);
+
+    /// <summary>GET /partner/slot com <c>slotDateFrom</c>/<c>slotDateTo</c> (no máximo 30 dias) —
+    /// reservas da unidade no período, para conciliar com o que chegou pelo webhook.</summary>
+    Task<IReadOnlyList<TotalPassReservation>> ListReservationsAsync(string placeApiKey, DateOnly from, DateOnly to, CancellationToken ct = default);
+
+    /// <summary>GET /partner/slot?id= — uma reserva. Nulo se não existir.</summary>
+    Task<TotalPassReservation?> GetReservationAsync(string placeApiKey, string slotId, CancellationToken ct = default);
+
+    /// <summary>DELETE /partner/slot/{slotId} — cancela a reserva do aluno no TotalPass. Reserva já
+    /// cancelada não é erro.</summary>
+    Task CancelReservationAsync(string placeApiKey, string slotId, CancellationToken ct = default);
 }
+
+/// <summary>Uma reserva no TotalPass (GET /partner/slot).</summary>
+/// <param name="SlotId"><c>_id</c> — o mesmo <c>slot.id</c> do webhook.</param>
+/// <param name="Status">active, created, confirmed, expired, denied, canceled, failed…</param>
+/// <param name="EventId"><c>eventId</c> numérico do evento.</param>
+/// <param name="OccurrenceUuid"><c>startTimeId</c> — o eventOccurrenceUuid do horário.</param>
+public record TotalPassReservation(
+    string SlotId, string? Status, string? EventId, string? OccurrenceUuid, DateTime? SlotDate, TotalPassUserInfo User);
 
 public record TotalPassPlan(long Id, string Name, string? Code);
 

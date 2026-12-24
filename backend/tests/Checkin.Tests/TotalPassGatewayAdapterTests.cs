@@ -141,6 +141,48 @@ public class TotalPassGatewayAdapterTests
     }
 
     [Fact]
+    public async Task Confirm_200_with_empty_body_is_confirmed_as_in_current_docs()
+    {
+        // "Validate Checkin" (doc de 2026-12-15): 200 sem corpo; servidor https://totalpass.com/api/v1.
+        var cache = new TotalPassTokenCache();
+        cache.Set(PlaceKey, "jwt-abc");
+        var handler = new ScriptedHandler { Respond = _ => new HttpResponseMessage(HttpStatusCode.OK) };
+
+        var result = await Build(handler, cache: cache).ConfirmCheckinAsync(PlaceKey, "https://totalpass.com/api/v1/webhook_confirmations/TXIefq1R0==");
+
+        Assert.True(result.Confirmed);
+    }
+
+    [Fact]
+    public async Task Confirm_422_in_documented_string_list_format_returns_the_message()
+    {
+        var cache = new TotalPassTokenCache();
+        cache.Set(PlaceKey, "jwt-abc");
+        var handler = new ScriptedHandler { Respond = _ => Json(HttpStatusCode.UnprocessableEntity, """{"errors":["Check-in expirado"]}""") };
+
+        var result = await Build(handler, cache: cache).ConfirmCheckinAsync(PlaceKey, "https://totalpass.com/api/v1/webhook_confirmations/T");
+
+        Assert.False(result.Confirmed);
+        Assert.Equal("Check-in expirado", result.RejectionReason);
+    }
+
+    [Fact]
+    public async Task Disconnect_deletes_checkin_webhook_and_tolerates_missing_one()
+    {
+        var handler = new ScriptedHandler
+        {
+            Respond = r => r.RequestUri!.AbsolutePath == "/partner/auth" ? Json(HttpStatusCode.Created, AuthResponse) : Json(HttpStatusCode.NotFound, """{"statusCode":404}"""),
+        };
+
+        await Build(handler).DisconnectPlaceAsync(PlaceKey);
+
+        var call = handler.Calls.Last();
+        Assert.Equal(HttpMethod.Delete, call.Method);
+        Assert.Equal("https://gym-service-api.totalpass.com/partner/webhook/delete/CHECKIN", call.Url);
+        Assert.Equal("Bearer jwt-abc", call.Auth);
+    }
+
+    [Fact]
     public async Task Confirm_expired_checkin_returns_rejection_with_totalpass_message()
     {
         var cache = new TotalPassTokenCache();

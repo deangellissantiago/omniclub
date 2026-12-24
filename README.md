@@ -1,7 +1,7 @@
 # OmniClub — Automação de check-ins Wellhub / TotalPass
 
 Automação e dados para academias e escolas de tênis que aceitam aplicativos de benefício:
-o OmniClub recebe cada check-in feito via Wellhub (e, futuramente, TotalPass), valida e
+o OmniClub recebe cada check-in feito via Wellhub ou TotalPass, valida e
 aprova automaticamente, e transforma tudo em dados — totais por app, por aluno e por
 unidade, em tempo real.
 
@@ -441,9 +441,11 @@ staging dão 401.
    (nada documentado), a chave secreta no caminho é o que autentica: chave desconhecida → 404.
    O corpo é gravado e processado em background (mesma fila do Wellhub).
 3. Processamento: acha/vincula o aluno (código TotalPass → CPF → cria com os dados do evento),
-   faz `POST` na URL de confirmação do evento (`endpoint`) e só aprova com a resposta documentada
-   (HTTP 200 + corpo `1`). 422 (expirado/indisponível), 404, redirecionamento ou resposta
-   inesperada → **Rejeitado** com o motivo, visível em Check-ins. 5xx/rede → reprocessa.
+   faz `POST` sem corpo na URL de confirmação do evento (`endpoint`; servidor padrão da doc
+   `https://totalpass.com/api/v1`) e só aprova com a resposta documentada: **HTTP 200 com corpo
+   vazio** (doc "Validate Checkin" revisada em 2026-12-15; `1`/`true` da doc antiga também
+   valem). 422 (`{"errors":["..."]}` — expirado/indisponível), 404, redirecionamento, página HTML
+   ou resposta inesperada → **Rejeitado** com o motivo, visível em Check-ins. 5xx/rede → reprocessa.
 4. Aprovado → webhook de saída (`origem: "TotalPass"`, com `totalpassId` e `atletaCpf`).
 
 **Travas de segurança** na URL de confirmação (vem dentro do evento): só https em domínio
@@ -452,6 +454,11 @@ em 2026-11-11, `admin.totalpass.com/api/v1/webhook_confirmations/...` respondeu 
 SSO** (painel interno); seguindo o redirect, isso virava um 200 de HTML que seria lido como
 "confirmado". O staging (`admin.staging.totalpass.com`) responde como a doc (`404 {"message":"not
 found"}`).
+
+**Desconectar** (`POST /api/checkin-points/{id}/totalpass/disconnect`): remove o webhook de
+check-in (`DELETE /partner/webhook/delete/CHECKIN`) e o de reservas (`DELETE /partner/webhook`) e
+troca a chave secreta da URL. Desligar o TotalPass na unidade, trocar a chave dela ou excluir a
+unidade também tenta remover os webhooks (melhor esforço).
 
 **Confirmado ao vivo** (unidade de teste do portal `DVP-HML-266`, placeId `68362`): autenticação,
 cadastro do webhook e reconexão (atualiza o mesmo webhook). O `GET /partner/webhook/get` real
@@ -467,15 +474,32 @@ devolve uma lista `{id, url, webhookType, ...}`, diferente da doc — o adapter 
   "Pendente", sobe no "Sincronizar". Confirmado ao vivo na `DVP-HML-266` (evento criado com data,
   hora, vagas, plano e referência certos; removido depois do teste).
 - **Reservas**: o botão "Conectar" também assina o webhook de reservas
-  (`POST /partner/webhook/subscribe` → `/api/integrations/totalpass/bookings/{chave-secreta}`). O
-  TotalPass confirma a reserva sozinho (`hasSlotConfirmation` no padrão, false); o OmniClub registra
-  (Confirmada / Cancelada, idempotente pelo id da reserva), conta as vagas TotalPass do horário e
-  pré-cadastra o aluno. Reserva de aula criada fora do OmniClub é ignorada (log).
+  (`POST /partner/webhook/subscribe` → `/api/integrations/totalpass/bookings/{chave-secreta}`) e
+  fixa `hasSlotConfirmation=false` (`PUT /partner/places/update-configs`): o TotalPass confirma a
+  reserva sozinho; o OmniClub registra (Confirmada / Cancelada, idempotente pelo id da reserva),
+  conta as vagas TotalPass do horário e pré-cadastra o aluno. O horário é achado pelo `event.id`
+  do webhook, que é o **eventOccurrenceUuid** (não o `eventId` numérico); se não bater, consulta
+  `GET /partner/slot?id=`. Reserva de aula criada fora do OmniClub é ignorada (log).
+- **Conciliação** (botão "Sincronizar reservas TotalPass" em Reservas, `POST /api/bookings/totalpass/sync`):
+  `GET /partner/slot` de cada unidade, de 7 dias atrás a 21 à frente (a API aceita até 30), registra
+  o que o webhook não entregou e cancela o que foi cancelado lá. A doc não diz se o TotalPass
+  reenvia webhook que falhou — é isso que garante que nada se perde.
+- **Cancelar reserva** (`POST /api/bookings/{id}/cancel`, só TotalPass): `DELETE /partner/slot/{id}`.
+- **Vagas de um horário** (`PUT /api/classes/{classId}/slots/{slotId}/totalpass`):
+  `PUT /partner/event-occurrence/{uuid}/slot`; não fica abaixo das reservas ativas.
+- **Tirar horário do TotalPass** (`DELETE /api/classes/{classId}/slots/{slotId}/totalpass`):
+  `DELETE /partner/event-occurrence/{uuid}` — o TotalPass cancela as reservas; aqui também.
+- Fora do escopo, de propósito: eventos recorrentes (`/partner/events` — usamos ocorrência avulsa
+  por horário), mapas de assentos (`/partner/seat-maps`) e confirmação manual de reserva
+  (`confirmSlot`). As APIs de Empresas/Elegíveis/Partner App são para RH e apps parceiros, e as
+  legadas (`track_usages`, catraca) usam outra credencial (`x-api-key`).
 - Token da API de reservas é **outro** (host booking-api), cacheado à parte; 401 → reautentica 1×.
 
-**Pendente com o TotalPass**: como simular um check-in real na unidade de teste; host de produção
-da confirmação e se ela exige autenticação; assinatura/reenvio/timeout do webhook deles;
-homologação para entrar na lista de integradores.
+**Pendente com o TotalPass**: como simular um check-in real na unidade de teste; assinatura e
+timeout do webhook deles (reenvio coberto pela conciliação de reservas); homologação para entrar
+na lista de integradores (logo PNG + URL do passo a passo para a academia, segundo o "Getting
+Started"). Os endpoints novos (conciliação, vagas, remoção, cancelamento, desconexão) seguem a doc e
+têm testes de contrato, mas **ainda não foram exercitados contra a API real**.
 
 ## Régua de relacionamento (WhatsApp) — Fase 3 do roadmap
 
