@@ -1,24 +1,20 @@
 # Deploy em produção — omniclub.run
 
-VPS: `72.61.221.130` — a mesma que já roda `assembleia` (votocondominio.com.br)
-e `clubedotenis`, com um Caddy próprio (`caddy-proxy`) como único ponto de
-entrada público da VPS (portas 80/443), renovando certificado TLS
-automaticamente via Let's Encrypt. O omniclub **não sobe um segundo Caddy**
-— usaria as mesmas portas 80/443 e o container falharia ao subir. Em vez
-disso, só o `frontend` entra na rede `caddy_edge` (já existe nesta VPS,
-criada no deploy do clubedotenis), e o roteamento de `omniclub.run` vira
-mais um bloco no Caddyfile do assembleia (bloco pronto no `Caddyfile` deste
-repo — ver seção 3).
+VPS: `72.61.221.130` (Ubuntu 26.04, recriada do zero em 24/12/2026). Roda só
+este projeto e o Clube do Tênis. Quem expõe 80/443 e renova os certificados
+TLS é o Caddy (`caddy-proxy`), que tem pasta própria na VPS (`/opt/caddy`).
+Os arquivos dele ficam versionados no repo do Clube do Tênis, em
+`vps/caddy/`. O `DEPLOY.md` de lá também descreve como preparar uma VPS nova
+(Docker, firewall, SSH só por chave, `sysstat`) e como recriá-la do zero.
 
-O backend continua isolado, inalcançável de fora da rede docker deste
-projeto: o nginx do próprio container do frontend já proxya `/api/` para o
-serviço `backend` internamente (ver `frontend/nginx.conf`).
+Só o `frontend` deste projeto entra na rede `caddy_edge`, a rede do Caddy. O
+backend fica inalcançável de fora: o nginx do container do frontend repassa
+`/api/` para o serviço `backend` internamente (ver `frontend/nginx.conf`).
 
 Em produção o backend se conecta direto no MongoDB Atlas via connection
-string (`MONGODB_URI`, seção 4) — igual ao assembleia/clubedotenis. O
-serviço `mongo` do `docker-compose.yml` base continua existindo só para o
-dev local; na VPS ele nunca é iniciado (seção 6 sobe só `backend frontend`
-explicitamente).
+string (`MONGODB_URI`, seção 4). O serviço `mongo` do `docker-compose.yml`
+base existe só para o dev local. Na VPS ele nunca é iniciado: a seção 6 sobe
+só `backend frontend`, explicitamente.
 
 ## 1. DNS
 
@@ -40,43 +36,29 @@ Ambos devem devolver `72.61.221.130`.
 ## 2. Preparar a pasta de deploy na VPS
 
 As imagens (backend/frontend) são buildadas pelo GitHub Actions e publicadas
-no GHCR — a VPS nunca precisa do código-fonte, só destes arquivos de
-compose:
+no GHCR. A VPS nunca precisa do código-fonte, só destes arquivos de compose.
+Copie-os de novo sempre que mudarem:
 
 ```bash
-mkdir -p /opt/omniclub
-scp docker-compose.yml docker-compose.prod.yml SEU_USUARIO@72.61.221.130:/opt/omniclub/
+ssh root@72.61.221.130 'mkdir -p /opt/omniclub'
+scp docker-compose.yml docker-compose.prod.yml root@72.61.221.130:/opt/omniclub/
 ```
 
-(o `Caddyfile` deste repo não vai para `/opt/omniclub` — ele é só a
-referência do bloco a colar no Caddy compartilhado, seção 3).
+## 3. Caddy (no repo do Clube do Tênis)
 
-## 3. Integrar com o Caddy compartilhado (fora deste repo)
+O roteamento de `omniclub.run`/`www.omniclub.run` → `omniclub-frontend:80` é um
+bloco do `vps/caddy/Caddyfile` do repo do Clube do Tênis. Para mudar algo:
+1. Edite o arquivo lá.
+2. Copie-o para `/opt/caddy` na VPS.
+3. Recarregue o Caddy:
 
-Quem expõe 80/443 nesta VPS é o `caddy-proxy` do projeto `assembleia`,
-rodando em algo como `~/assembleia` ou `/opt/assembleia`.
+```bash
+cd /opt/caddy && docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+```
 
-1. A rede `caddy_edge` já existe nesta VPS (criada no deploy do
-   clubedotenis) — não precisa recriar. Se for verificar:
-   ```bash
-   docker network ls | grep caddy_edge
-   ```
-2. Adicione o bloco do `Caddyfile` deste repo ao final do Caddyfile do
-   assembleia (mesmo arquivo que já tem os blocos de
-   `votocondominio.com.br` e `clubedotenis.app`/`app.clubedotenis.app`):
-   ```
-   omniclub.run, www.omniclub.run {
-       reverse_proxy omniclub-frontend:80
-   }
-   ```
-3. Suba de novo o `caddy-proxy` para ele pegar o Caddyfile atualizado:
-   ```bash
-   cd ~/assembleia   # ou onde estiver o compose do caddy-proxy
-   docker compose up -d caddy
-   docker compose logs -f caddy
-   ```
-   Espere aparecer algo como `certificate obtained successfully` para
-   `omniclub.run`/`www.omniclub.run` antes de testar.
+A rede `caddy_edge` é criada uma única vez, na preparação da VPS
+(`docker network create caddy_edge`). Sem ela, o `up -d` da seção 6 recusa
+subir o `frontend`. O `Caddyfile` deste repo é só referência do bloco.
 
 ## 4. Configurar o `.env` de produção na VPS
 
@@ -124,11 +106,10 @@ precisar mudar isso, é preciso rebuildar a imagem (variável de repositório
 
 ## 5. Firewall
 
-80, 443 (Caddy compartilhado) e 22 (SSH) já devem estar liberados pelos
-projetos que subiram o `caddy-proxy` primeiro — nada novo a abrir para o
-omniclub. Não abra nenhuma porta do backend/frontend/mongo — eles não
-precisam disso, o `caddy-proxy` compartilhado já alcança o frontend pela
-rede docker (`caddy_edge`).
+O UFW da VPS só libera 22, 80 e 443 (ver o DEPLOY.md do Clube do Tênis).
+Nada novo a abrir para o Omniclub. Não publique nenhuma porta do
+backend/frontend/mongo: as portas que o Docker publica passam por fora do
+UFW, e o Caddy já alcança o frontend pela rede `caddy_edge`.
 
 ## 6. Subir (e atualizar depois)
 
@@ -137,9 +118,13 @@ Subir e atualizar a VPS é sempre manual, rodando isto lá:
 
 ```bash
 cd /opt/omniclub
-docker compose -f docker-compose.yml -f docker-compose.prod.yml pull backend frontend
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d backend frontend
+docker compose pull backend frontend
+docker compose up -d backend frontend
 ```
+
+Os dois arquivos de compose entram sozinhos pelo `COMPOSE_FILE` do `.env`
+(`COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml`). Se ele não
+estiver lá, passe `-f docker-compose.yml -f docker-compose.prod.yml`.
 
 Liste `backend frontend` explicitamente (sem `mongo`) — o serviço `mongo` do
 `docker-compose.yml` base é só para dev local; nesta VPS o banco é o Atlas
@@ -150,8 +135,8 @@ tocando `backend/**` ou `frontend/**` (as imagens têm que existir no
 ghcr.io primeiro). Repita esses dois comandos sempre que quiser atualizar
 para a versão mais recente publicada.
 
-Se a seção 3 ainda não foi feita, o `up -d` recusa subir o `frontend`
-reclamando que a rede `caddy_edge` (externa) não existe.
+Se a rede `caddy_edge` não existir, o `up -d` recusa subir o `frontend`.
+Nesse caso, crie a rede (seção 3).
 
 ## 7. Primeiro login
 
@@ -195,7 +180,8 @@ Duas opções:
   `github.com/deangellissantiago?tab=packages` após o primeiro push — a VPS
   puxa sem autenticação.
 - Ou manter privado e rodar `docker login ghcr.io` na VPS com um Personal
-  Access Token (`read:packages`) antes do `pull`.
+  Access Token (`read:packages`) antes do `pull`. É o que está configurado
+  hoje: o login é feito uma vez na preparação da VPS.
 
 ## Depois de estar no ar
 

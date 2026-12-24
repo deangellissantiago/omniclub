@@ -23,10 +23,9 @@ services:
       - caddy_edge
 
 networks:
-  # Rede dedicada só para tráfego de proxy reverso, compartilhada com o
-  # caddy-proxy de outro projeto (hoje o assembleia) — NÃO é a rede interna
-  # dele. Já existe nesta VPS (criada no deploy do clubedotenis); se for a
-  # primeira vez, crie uma única vez antes do primeiro deploy:
+  # Rede do Caddy da VPS (vps/caddy/ no repo do Clube do Tênis). Nela só
+  # entram o Caddy e os frontends dos dois projetos. Criada uma única vez na
+  # preparação da VPS:
   #   docker network create caddy_edge
   caddy_edge:
     external: true

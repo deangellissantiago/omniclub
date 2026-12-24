@@ -1,12 +1,7 @@
-# Este Caddyfile NÃO é montado por nenhum container deste projeto em
-# produção — a VPS já roda um Caddy compartilhado de outro projeto
-# (container `caddy-proxy`, do repo `assembleia`), dono das portas 80/443,
-# e é ele quem precisa ganhar o bloco abaixo. Ver docker-compose.prod.yml
-# (rede `caddy_edge`) e DEPLOY.md para o passo a passo completo.
-#
-# Bloco a copiar para o Caddyfile do caddy-proxy compartilhado (mesmo
-# arquivo que já tem os blocos de votocondominio.com.br e
-# clubedotenis.app/app.clubedotenis.app).
+# Referência apenas: este arquivo NÃO é montado em nenhum container.
+# O Caddy da VPS (container `caddy-proxy`, em /opt/caddy) tem os arquivos
+# versionados no repo do Clube do Tênis, em vps/caddy/. O bloco abaixo é o
+# mesmo que está lá. Mude lá e recarregue o Caddy (ver DEPLOY.md, seção 3).
 
 # omniclub — o nginx do próprio container do frontend já proxya /api/ para
 # o serviço `backend` internamente (ver frontend/nginx.conf), então aqui só
