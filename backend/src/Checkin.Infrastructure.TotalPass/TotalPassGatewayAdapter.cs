@@ -220,13 +220,37 @@ public class TotalPassGatewayAdapter : ITotalPassGateway
         return uri;
     }
 
-    /// <summary>Corpo de sucesso: vazio (doc atual), ou <c>1</c>/<c>true</c> (doc antiga, às vezes
-    /// como string JSON). Página HTML nunca é sucesso — é a tela de login de um painel interno.</summary>
-    private static bool IsConfirmationBody(string body, string? mediaType)
+    /// <summary>Corpo de sucesso: vazio (doc atual), <c>1</c>/<c>true</c> (doc antiga) ou um JSON
+    /// sem sinal de erro (o sandbox do portal responde com corpo e conta a confirmação como feita —
+    /// visto em 2026-12-29). Página HTML nunca é sucesso — é a tela de login de um painel interno.</summary>
+    public static bool IsConfirmationBody(string body, string? mediaType)
     {
         if (mediaType is not null && mediaType.Contains("html", StringComparison.OrdinalIgnoreCase)) return false;
         var value = body.Trim().Trim('"').Trim();
-        return value.Length == 0 || value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase);
+        if (value.Length == 0 || value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
+        if (value.StartsWith('<')) return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind is JsonValueKind.False or JsonValueKind.Null) return false;
+            if (root.ValueKind != JsonValueKind.Object) return true;
+            if (root.TryGetProperty("errors", out var errors)
+                && !(errors.ValueKind == JsonValueKind.Null || errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() == 0))
+                return false;
+            if (root.TryGetProperty("error", out var error) && error.ValueKind is not (JsonValueKind.Null or JsonValueKind.False))
+                return false;
+            if (root.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.False) return false;
+            if (root.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String
+                && status.GetString() is { } st && (st.Contains("error", StringComparison.OrdinalIgnoreCase) || st.Contains("fail", StringComparison.OrdinalIgnoreCase)))
+                return false;
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static string? ReadValidationMessage(string body)

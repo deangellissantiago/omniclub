@@ -48,6 +48,13 @@ public interface ITotalPassBookingGateway
     /// <summary>DELETE /partner/slot/{slotId} — cancela a reserva do aluno no TotalPass. Reserva já
     /// cancelada não é erro.</summary>
     Task CancelReservationAsync(string placeApiKey, string slotId, CancellationToken ct = default);
+
+    /// <summary>PUT na <c>slot.confirmation_url</c> do webhook com <c>{"state":"confirmed"|"denied"}</c>
+    /// (doc "confirmSlot"). Só tem efeito em unidade com <c>hasSlotConfirmation=true</c> — com a
+    /// flag desligada (o que o "Conectar" fixa) o TotalPass responde 400 e a reserva segue
+    /// confirmada por ele. O teste do portal de desenvolvedores exige essa chamada. Nunca lança:
+    /// devolve se o TotalPass aceitou.</summary>
+    Task<bool> ConfirmReservationAsync(string placeApiKey, string confirmationUrl, bool confirmed, string? reason = null, CancellationToken ct = default);
 }
 
 /// <summary>Uma reserva no TotalPass (GET /partner/slot).</summary>

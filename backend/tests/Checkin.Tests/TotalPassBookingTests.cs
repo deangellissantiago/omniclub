@@ -341,6 +341,61 @@ public class TotalPassBookingTests
     }
 
     [Fact]
+    public async Task ConfirmReservation_puts_confirmed_state_on_the_webhook_url()
+    {
+        var handler = new ScriptedHandler { Respond = r => AuthOr(r, () => Json(HttpStatusCode.OK, """{"_id":"s1","status":"confirmed"}""")) };
+        const string url = "https://booking-api.totalpass.com/partner/slot/confirmSlot/64c1ad93a879333d436da6e8";
+
+        Assert.True(await Adapter(handler).ConfirmReservationAsync(PlaceKey, url, confirmed: true));
+
+        var call = handler.Calls.Last();
+        Assert.Equal(HttpMethod.Put, call.Method);
+        Assert.Equal(url, call.Url);
+        Assert.Equal("""{"state":"confirmed"}""", call.Body);
+        Assert.Equal("Bearer jwt-booking", call.Auth);
+    }
+
+    [Fact]
+    public async Task ConfirmReservation_refused_by_place_without_slot_confirmation_returns_false()
+    {
+        var handler = new ScriptedHandler { Respond = r => AuthOr(r, () => Json(HttpStatusCode.BadRequest, """{"message":"Place doesn't allow slot confirmation"}""")) };
+
+        Assert.False(await Adapter(handler).ConfirmReservationAsync(PlaceKey, "https://booking-api.totalpass.com/partner/slot/confirmSlot/x", confirmed: true));
+    }
+
+    [Theory]
+    [InlineData("https://evil.example.com/partner/slot/confirmSlot/x")]
+    [InlineData("http://booking-api.totalpass.com/partner/slot/confirmSlot/x")]
+    [InlineData("https://booking-api.totalpass.com/partner/plans")]
+    public async Task ConfirmReservation_never_calls_urls_outside_totalpass(string url)
+    {
+        var handler = new ScriptedHandler();
+
+        Assert.False(await Adapter(handler).ConfirmReservationAsync(PlaceKey, url, confirmed: true));
+        Assert.Empty(handler.Calls);
+    }
+
+    [Fact]
+    public async Task Booking_webhook_answers_the_confirmation_url_even_for_unknown_class()
+    {
+        const string url = "https://developers-api.totalpass.com/sandbox/partner/slot/confirmSlot/22a43c48";
+
+        Assert.Null(await Service().HandleTotalPassBookingAsync(WebhookKey, Booking() with { EventId = "999", ConfirmationUrl = url }, "{}"));
+
+        _totalPass.Verify(g => g.ConfirmReservationAsync(PlaceKey, url, true, null, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Canceled_booking_is_not_confirmed()
+    {
+        SeedPublishedSlot();
+
+        await Service().HandleTotalPassBookingAsync(WebhookKey, Booking("canceled") with { ConfirmationUrl = "https://booking-api.totalpass.com/partner/slot/confirmSlot/x" }, "{}");
+
+        _totalPass.Verify(g => g.ConfirmReservationAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task Booking_for_event_not_created_by_omniclub_is_ignored()
     {
         Assert.Null(await Service().HandleTotalPassBookingAsync(WebhookKey, Booking() with { EventId = "999" }, "{}"));

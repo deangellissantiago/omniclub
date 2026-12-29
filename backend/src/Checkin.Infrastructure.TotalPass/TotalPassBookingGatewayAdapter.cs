@@ -183,6 +183,47 @@ public class TotalPassBookingGatewayAdapter : ITotalPassBookingGateway
         throw new TotalPassException($"O TotalPass recusou o cancelamento da reserva (HTTP {(int)response.StatusCode}){FormatMessage(body)}.");
     }
 
+    public async Task<bool> ConfirmReservationAsync(string placeApiKey, string confirmationUrl, bool confirmed, string? reason = null, CancellationToken ct = default)
+    {
+        if (!IsAllowedConfirmationUrl(confirmationUrl, out var url))
+        {
+            _logger.LogWarning("Reserva TotalPass com confirmation_url inválida — não chamada: {Url}", Truncate(confirmationUrl));
+            return false;
+        }
+
+        try
+        {
+            using var response = await SendAsync(placeApiKey, HttpMethod.Put, url,
+                JsonContent.Create(new ConfirmSlotBody(confirmed ? "confirmed" : "denied", reason)), ct);
+            if (response.IsSuccessStatusCode) return true;
+
+            // 400 "Place doesn't allow slot confirmation" é o esperado com hasSlotConfirmation=false.
+            var body = await response.Content.ReadAsStringAsync(ct);
+            _logger.LogInformation("TotalPass não aceitou a confirmação da reserva ({Status}): {Body}", (int)response.StatusCode, Truncate(body));
+            return false;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TotalPassException)
+        {
+            _logger.LogWarning(ex, "Falha ao confirmar reserva no TotalPass.");
+            return false;
+        }
+    }
+
+    /// <summary>A URL vem no webhook, que não é assinado: só https em domínio do TotalPass e em
+    /// caminho de confirmação (doc: <c>.../partner/slot/confirmSlot/{id}</c>; o sandbox do portal
+    /// usa outro host e caminho) — evita o OmniClub virar proxy para qualquer endereço.</summary>
+    public static bool IsAllowedConfirmationUrl(string confirmationUrl, out Uri url)
+    {
+        url = null!;
+        if (!Uri.TryCreate(confirmationUrl, UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps
+            || !(uri.Host == "totalpass.com" || uri.Host.EndsWith(".totalpass.com", StringComparison.OrdinalIgnoreCase))
+            || !uri.AbsolutePath.Contains("confirm", StringComparison.OrdinalIgnoreCase))
+            return false;
+        url = uri;
+        return true;
+    }
+
     // ---- Helpers ----------------------------------------------------------------------------
 
     /// <summary>Resposta de GET /partner/slot: lista de
@@ -254,7 +295,10 @@ public class TotalPassBookingGatewayAdapter : ITotalPassBookingGateway
 
     /// <summary>Envia com o token da unidade; se o TotalPass responder 401 (token vencido do lado
     /// deles antes do nosso cache), autentica de novo e tenta uma vez mais.</summary>
-    private async Task<HttpResponseMessage> SendAsync(string placeApiKey, HttpMethod method, string path, HttpContent? content, CancellationToken ct)
+    private Task<HttpResponseMessage> SendAsync(string placeApiKey, HttpMethod method, string path, HttpContent? content, CancellationToken ct) =>
+        SendAsync(placeApiKey, method, Url(path), content, ct);
+
+    private async Task<HttpResponseMessage> SendAsync(string placeApiKey, HttpMethod method, Uri url, HttpContent? content, CancellationToken ct)
     {
         if (!IsConfigured)
             throw new TotalPassException("Integração TotalPass não configurada no servidor (TotalPass:PartnerApiKey ausente).");
@@ -263,7 +307,7 @@ public class TotalPassBookingGatewayAdapter : ITotalPassBookingGateway
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var token = _tokens.Get(CacheKey(placeApiKey)) ?? await AuthenticateAsync(placeApiKey, ct);
-            var request = new HttpRequestMessage(method, Url(path));
+            var request = new HttpRequestMessage(method, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             if (payload is not null) request.Content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json");
 
@@ -327,6 +371,10 @@ public class TotalPassBookingGatewayAdapter : ITotalPassBookingGateway
     private record SubscribeBody([property: JsonPropertyName("webhook_url")] string WebhookUrl);
 
     private record PlaceConfigBody([property: JsonPropertyName("hasSlotConfirmation")] bool HasSlotConfirmation);
+
+    private record ConfirmSlotBody(
+        [property: JsonPropertyName("state")] string State,
+        [property: JsonPropertyName("reason"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason);
 
     private record UpdateSlotsBody([property: JsonPropertyName("slots")] int Slots);
 

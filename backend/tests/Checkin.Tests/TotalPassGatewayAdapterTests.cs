@@ -241,6 +241,22 @@ public class TotalPassGatewayAdapterTests
     }
 
     [Theory]
+    [InlineData("", "application/json", true)]
+    [InlineData("1", "application/json", true)]
+    [InlineData("{\"status\":\"success\",\"message\":\"Webhook confirmed\"}", "application/json", true)]
+    [InlineData("{\"id\":123,\"confirmed_at\":\"2026-12-29T10:50:21Z\"}", "application/json", true)]
+    [InlineData("{\"errors\":[\"Check-in já confirmado\"]}", "application/json", false)]
+    [InlineData("{\"success\":false}", "application/json", false)]
+    [InlineData("{\"status\":\"error\"}", "application/json", false)]
+    [InlineData("<html><body>login</body></html>", "text/html", false)]
+    [InlineData("<html><body>login</body></html>", null, false)]
+    [InlineData("false", "application/json", false)]
+    public void Confirmation_body_rules(string body, string? mediaType, bool expected)
+    {
+        Assert.Equal(expected, TotalPassGatewayAdapter.IsConfirmationBody(body, mediaType));
+    }
+
+    [Theory]
     [InlineData("https://developers-api.totalpass.com/sandbox/webhook-confirmations/bUPZBYSPf1JmoBln3UlkplZTz2MprBflqaumRR")]
     [InlineData("https://totalpass.com/api/v1/webhook_confirmations/T")]
     public void Confirmation_url_accepts_production_and_sandbox_paths(string url)

@@ -180,7 +180,8 @@ public class WebhookProcessingService
 
         var data = new TotalPassBookingData(eventId, slotId, Str("slot", "status"),
             new TotalPassUserInfo(Str("user", "code"), Str("user", "name"), Str("user", "email"), Str("user", "phone"),
-                Str("user", "document_number"), Str("user", "document_type")));
+                Str("user", "document_number"), Str("user", "document_type")),
+            Str("slot", "confirmation_url"));
 
         var result = await _bookingService.HandleTotalPassBookingAsync(evt.RouteKey, data, evt.RawPayload, ct);
         if (result is null)

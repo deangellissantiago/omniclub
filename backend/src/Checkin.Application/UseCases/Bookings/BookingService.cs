@@ -437,10 +437,23 @@ public class BookingService
             if (reservation is not null)
                 slot = await FindTotalPassSlotAsync(point.TenantId, reservation.OccurrenceUuid, reservation.EventId, ct);
         }
-        if (slot is null) return null;
 
-        var (booking, student, _) = await ApplyTotalPassReservationAsync(point.TenantId, slot, data.SlotId, data.Status, data.User, rawPayload, ct);
-        return ToBookingDto(booking, student);
+        BookingDto? result = null;
+        if (slot is not null)
+        {
+            var (booking, student, _) = await ApplyTotalPassReservationAsync(point.TenantId, slot, data.SlotId, data.Status, data.User, rawPayload, ct);
+            result = ToBookingDto(booking, student);
+        }
+
+        // Responde a confirmation_url mesmo para aula que não é do OmniClub: quem controla a
+        // lotação é o TotalPass, e o OmniClub não tem motivo para recusar. Em produção a unidade
+        // fica com hasSlotConfirmation=false e isso não muda nada; o teste do portal exige a chamada.
+        if (!string.IsNullOrWhiteSpace(data.ConfirmationUrl) && !IsCanceledStatus(data.Status)
+            && _totalPass is { IsConfigured: true } && point.AcceptsTotalPass())
+        {
+            await _totalPass.ConfirmReservationAsync(point.TotalPassPlaceApiKey!, data.ConfirmationUrl, confirmed: true, ct: ct);
+        }
+        return result;
     }
 
     /// <summary>
