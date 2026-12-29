@@ -221,11 +221,11 @@ public class TotalPassGatewayAdapter : ITotalPassGateway
     }
 
     /// <summary>Corpo de sucesso: vazio (doc atual), <c>1</c>/<c>true</c> (doc antiga) ou um JSON
-    /// sem sinal de erro (o sandbox do portal responde com corpo e conta a confirmação como feita —
-    /// visto em 2026-12-29). Página HTML nunca é sucesso — é a tela de login de um painel interno.</summary>
+    /// sem sinal de erro. Página HTML nunca é sucesso — é a tela de login de um painel interno.</summary>
     public static bool IsConfirmationBody(string body, string? mediaType)
     {
-        if (mediaType is not null && mediaType.Contains("html", StringComparison.OrdinalIgnoreCase)) return false;
+        // O sandbox responde "1" com Content-Type text/html (2026-12-29): o que barra a tela de
+        // login é o conteúdo ser HTML, não o cabeçalho.
         var value = body.Trim().Trim('"').Trim();
         if (value.Length == 0 || value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
         if (value.StartsWith('<')) return false;

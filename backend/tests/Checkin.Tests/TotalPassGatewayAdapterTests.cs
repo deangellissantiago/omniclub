@@ -243,6 +243,8 @@ public class TotalPassGatewayAdapterTests
     [Theory]
     [InlineData("", "application/json", true)]
     [InlineData("1", "application/json", true)]
+    [InlineData("1", "text/html; charset=utf-8", true)]
+    [InlineData("<!DOCTYPE html><html>login</html>", "text/html", false)]
     [InlineData("{\"status\":\"success\",\"message\":\"Webhook confirmed\"}", "application/json", true)]
     [InlineData("{\"id\":123,\"confirmed_at\":\"2026-12-29T10:50:21Z\"}", "application/json", true)]
     [InlineData("{\"errors\":[\"Check-in já confirmado\"]}", "application/json", false)]

@@ -298,6 +298,9 @@ public class TotalPassBookingGatewayAdapter : ITotalPassBookingGateway
     private Task<HttpResponseMessage> SendAsync(string placeApiKey, HttpMethod method, string path, HttpContent? content, CancellationToken ct) =>
         SendAsync(placeApiKey, method, Url(path), content, ct);
 
+    /// <summary>Envia para uma URL absoluta. O token vem do <c>/partner/auth</c> do mesmo
+    /// servidor da URL: o sandbox do portal (developers-api.totalpass.com/sandbox) tem auth
+    /// própria e recusa (401) o token de booking-api — visto em 2026-12-29.</summary>
     private async Task<HttpResponseMessage> SendAsync(string placeApiKey, HttpMethod method, Uri url, HttpContent? content, CancellationToken ct)
     {
         if (!IsConfigured)
@@ -306,7 +309,8 @@ public class TotalPassBookingGatewayAdapter : ITotalPassBookingGateway
         var payload = content is null ? null : await content.ReadAsStringAsync(ct);
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var token = _tokens.Get(CacheKey(placeApiKey)) ?? await AuthenticateAsync(placeApiKey, ct);
+            var authBase = AuthBaseFor(url);
+            var token = _tokens.Get(CacheKey(placeApiKey, authBase)) ?? await AuthenticateAsync(placeApiKey, authBase, ct);
             var request = new HttpRequestMessage(method, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             if (payload is not null) request.Content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json");
@@ -315,14 +319,23 @@ public class TotalPassBookingGatewayAdapter : ITotalPassBookingGateway
             if (response.StatusCode != HttpStatusCode.Unauthorized || attempt == 1) return response;
 
             response.Dispose();
-            _tokens.Invalidate(CacheKey(placeApiKey));
+            _tokens.Invalidate(CacheKey(placeApiKey, AuthBaseFor(url)));
         }
         throw new InvalidOperationException("inalcançável");
     }
 
-    private async Task<string> AuthenticateAsync(string placeApiKey, CancellationToken ct)
+    /// <summary>Base do servidor de uma URL da API: tudo antes de <c>/partner/</c> (ex.:
+    /// <c>https://developers-api.totalpass.com/sandbox</c>); sem esse trecho, o BookingBaseUrl.</summary>
+    private string AuthBaseFor(Uri url)
     {
-        using var response = await _httpClient.PostAsJsonAsync(Url("/partner/auth"),
+        var full = url.GetLeftPart(UriPartial.Path);
+        var i = full.IndexOf("/partner/", StringComparison.Ordinal);
+        return i > 0 ? full[..i] : _options.BookingBaseUrl.TrimEnd('/');
+    }
+
+    private async Task<string> AuthenticateAsync(string placeApiKey, string authBase, CancellationToken ct)
+    {
+        using var response = await _httpClient.PostAsJsonAsync(new Uri(authBase + "/partner/auth"),
             new AuthRequest(placeApiKey, _options.PartnerApiKey), ct);
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.BadRequest)
             throw new TotalPassException("O TotalPass recusou as chaves da unidade na API de reservas.");
@@ -333,11 +346,14 @@ public class TotalPassBookingGatewayAdapter : ITotalPassBookingGateway
         if (string.IsNullOrWhiteSpace(auth?.Token))
             throw new TotalPassException("O TotalPass não devolveu o token de acesso da API de reservas.");
 
-        _tokens.Set(CacheKey(placeApiKey), auth.Token);
+        _tokens.Set(CacheKey(placeApiKey, authBase), auth.Token);
         return auth.Token;
     }
 
-    private static string CacheKey(string placeApiKey) => "booking|" + placeApiKey;
+    private string CacheKey(string placeApiKey, string authBase) =>
+        string.Equals(authBase, _options.BookingBaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)
+            ? "booking|" + placeApiKey
+            : "booking|" + authBase + "|" + placeApiKey;
 
     private static string? ReadString(JsonElement element, string name)
     {

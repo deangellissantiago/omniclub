@@ -356,6 +356,20 @@ public class TotalPassBookingTests
     }
 
     [Fact]
+    public async Task ConfirmReservation_on_sandbox_authenticates_on_the_sandbox_server()
+    {
+        var handler = new ScriptedHandler { Respond = r => r.RequestUri!.AbsolutePath.EndsWith("/partner/auth")
+            ? Json(HttpStatusCode.Created, r.RequestUri.Host.StartsWith("developers-api") ? """{"token":"jwt-sandbox"}""" : """{"token":"jwt-booking"}""")
+            : Json(HttpStatusCode.OK, """{"status":"confirmed"}""") };
+        const string url = "https://developers-api.totalpass.com/sandbox/partner/slot/confirmSlot/3643ef0e1d70b38e529d9215";
+
+        Assert.True(await Adapter(handler).ConfirmReservationAsync(PlaceKey, url, confirmed: true));
+
+        Assert.Equal("https://developers-api.totalpass.com/sandbox/partner/auth", handler.Calls[0].Url);
+        Assert.Equal("Bearer jwt-sandbox", handler.Calls.Last().Auth);
+    }
+
+    [Fact]
     public async Task ConfirmReservation_refused_by_place_without_slot_confirmation_returns_false()
     {
         var handler = new ScriptedHandler { Respond = r => AuthOr(r, () => Json(HttpStatusCode.BadRequest, """{"message":"Place doesn't allow slot confirmation"}""")) };
