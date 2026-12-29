@@ -241,7 +241,16 @@ public class TotalPassGatewayAdapterTests
     }
 
     [Theory]
+    [InlineData("https://developers-api.totalpass.com/sandbox/webhook-confirmations/bUPZBYSPf1JmoBln3UlkplZTz2MprBflqaumRR")]
+    [InlineData("https://totalpass.com/api/v1/webhook_confirmations/T")]
+    public void Confirmation_url_accepts_production_and_sandbox_paths(string url)
+    {
+        Assert.Equal(url, TotalPassGatewayAdapter.ValidateConfirmationUrl(url).ToString());
+    }
+
+    [Theory]
     [InlineData("https://evil.example.com/api/v1/webhook_confirmations/T")]
+    [InlineData("https://evil.example.com/sandbox/webhook-confirmations/T")]
     [InlineData("http://admin.totalpass.com/api/v1/webhook_confirmations/T")]
     [InlineData("https://totalpass.com.evil.io/api/v1/webhook_confirmations/T")]
     [InlineData("https://admin.totalpass.com/qualquer/outro/caminho")]

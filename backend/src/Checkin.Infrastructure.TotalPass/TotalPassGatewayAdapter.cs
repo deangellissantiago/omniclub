@@ -210,7 +210,10 @@ public class TotalPassGatewayAdapter : ITotalPassGateway
         if (!Uri.TryCreate(confirmationUrl, UriKind.Absolute, out var uri)
             || uri.Scheme != Uri.UriSchemeHttps
             || !(uri.Host == "totalpass.com" || uri.Host.EndsWith(".totalpass.com", StringComparison.OrdinalIgnoreCase))
-            || !uri.AbsolutePath.Contains("/webhook_confirmations/", StringComparison.Ordinal))
+            // Produção/doc: ".../webhook_confirmations/..."; sandbox do portal de desenvolvedores
+            // (developers-api.totalpass.com/sandbox, visto em 2026-12-29): ".../webhook-confirmations/...".
+            || !(uri.AbsolutePath.Contains("/webhook_confirmations/", StringComparison.Ordinal)
+                 || uri.AbsolutePath.Contains("/webhook-confirmations/", StringComparison.Ordinal)))
         {
             throw new TotalPassException($"URL de confirmação fora do TotalPass recusada: '{Truncate(confirmationUrl)}'.");
         }
